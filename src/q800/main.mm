@@ -22,6 +22,7 @@
 #include <set>
 #include <sstream>
 #include <copyfile.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
@@ -356,6 +357,7 @@ static int fail(const std::string &message)
 
 int main(int argc, char **argv)
 {
+    signal(SIGPIPE, SIG_IGN);                 /* a closed connection is libslirp's to handle */
     @autoreleasepool
     {
         q800::Options o;
@@ -369,12 +371,19 @@ int main(int argc, char **argv)
             else if(a == "--disk") o.disks.push_back(v), i++;
             else if(a == "--pram") o.pram = v, i++;
             else if(a == "--ram") o.ram_mb = atoi(v.c_str()), i++;
+            else if(a == "--net")          /* HOST:GUEST,... TCP ports, or "" */
+            {
+                o.network = true;
+                for(size_t at = 0; at < v.size(); at = std::min(v.find(',', at), v.size() - 1) + 1)
+                    if(int h, g; sscanf(v.c_str() + at, "%d:%d", &h, &g) == 2) o.forwards.push_back({ h, g });
+                i++;
+            }
             else if(a == "--scale") scale = atof(v.c_str()), i++;
             else if(a == "--headless") no_window = true;
             else if(a == "--verbose") o.verbose = true;
             else if(a.compare(0, 4, "-psn") && a.compare(0, 3, "-NS") && a.compare(0, 6, "-Apple"))
             {
-                fprintf(stderr, "usage: %s --rom FILE --pram FILE --disk RAW [--disk RAW]... [--ram MB] [--scale X] [--headless] [--verbose]\n", argv[0]);
+                fprintf(stderr, "usage: %s --rom FILE --pram FILE --disk RAW [--disk RAW]... [--ram MB] [--net HOST:GUEST,...] [--scale X] [--headless] [--verbose]\n", argv[0]);
                 return 2;
             }
         }
@@ -405,6 +414,8 @@ int main(int argc, char **argv)
                 if(NSString *path = [state stringByAppendingPathComponent:name]; [fm fileExistsAtPath:path]) o.disks.push_back(path.UTF8String);
             o.pram = [state stringByAppendingPathComponent:@"pram.img"].UTF8String;
             scale = 1.4;
+            o.network = true;
+            o.forwards = { { 2324, 23 }, { 2122, 21 } };
         }
 
         std::string error;

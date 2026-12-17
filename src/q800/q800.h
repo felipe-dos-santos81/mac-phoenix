@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace q800 {
@@ -20,6 +21,8 @@ struct Options
     std::string rom, pram;         /* files; pram (256 bytes) is written back */
     std::vector<std::string> disks; /* raw images, SCSI IDs from 1 */
     int ram_mb = 128;
+    bool network = false;          /* user mode; see net.h */
+    std::vector<std::pair<int, int>> forwards; /* ports of the host's 127.0.0.1 -> the guest's */
     bool verbose = false;
 };
 

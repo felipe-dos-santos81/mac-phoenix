@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Copy files between this Mac and A/UX (running in AUX-311.app).
+
+  aux-ftp ls [DIR]
+  aux-ftp get REMOTE [LOCAL]
+  aux-ftp put LOCAL [REMOTE]
+
+Remote paths are relative to the account's home directory. It asks for the
+account (not root: A/UX refuses it) unless AUX_USER and AUX_PASS are set.
+Port: AUX_PORT (default 2122). Binary mode.
+
+Why not a normal FTP client: the emulator's user-mode network only lets the
+Mac reach the guest's FTP control port (127.0.0.1:2122). Passive data ports
+are not forwarded, and in active mode the guest must connect back to 10.0.2.2
+(the Mac as seen from the guest), not to 127.0.0.1, so PORT announces that.
+"""
+import ftplib, getpass, os, socket, sys
+
+
+class AUXFTP(ftplib.FTP):
+    def makeport(self):
+        s = socket.create_server(("127.0.0.1", 0))
+        self.sendport("10.0.2.2", s.getsockname()[1])
+        return s
+
+
+def main(a):
+    if not a or a[0] not in ("ls", "get", "put") or (a[0] != "ls" and len(a) < 2):
+        sys.exit(__doc__)
+    f = AUXFTP()
+    f.connect("127.0.0.1", int(os.environ.get("AUX_PORT", 2122)), timeout=30)
+    f.login(os.environ.get("AUX_USER") or input("A/UX account: "), os.environ.get("AUX_PASS") or getpass.getpass())
+    f.set_pasv(False)
+    if a[0] == "ls":
+        f.retrlines(" ".join(["LIST"] + a[1:2]))  # this ftpd rejects "LIST "
+    elif a[0] == "get":
+        local = a[2] if len(a) > 2 else os.path.basename(a[1])
+        part = local + ".part"  # a failed get keeps the old file
+        try:
+            with open(part, "wb") as out:
+                f.retrbinary("RETR " + a[1], out.write)
+            os.replace(part, local)
+        finally:
+            if os.path.exists(part):
+                os.remove(part)
+    else:
+        with open(a[1], "rb") as src:
+            f.storbinary("STOR " + (a[2] if len(a) > 2 else os.path.basename(a[1])), src)
+    f.quit()
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except ftplib.all_errors as e:  # OSError too
+        sys.exit("aux-ftp: %s" % e)

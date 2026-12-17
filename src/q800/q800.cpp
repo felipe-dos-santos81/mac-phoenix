@@ -16,6 +16,7 @@
  * at after each CPU slice; a STOPped CPU sleeps until the next one is due.
  */
 #include "q800.h"
+#include "net.h"
 #include "cpu_core.h"
 
 #include <algorithm>
@@ -27,6 +28,7 @@
 #include <cstring>
 #include <ctime>
 #include <fcntl.h>
+#include <deque>
 #include <mutex>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -200,6 +202,7 @@ public:
     explicit Quadra(const Options &o) : opt_(o) {}
     ~Quadra() override
     {
+        net_.reset();                         /* its thread calls post_frame() */
         for(Disk &d : disks_) if(d.fd >= 0) { fsync(d.fd); close(d.fd); }
         if(ram_) munmap(ram_, ram_size_);
     }
@@ -226,6 +229,7 @@ public:
     /* ---- cpu::Host ---- */
     OpResult host_op(cpu::Core &, u32, u32) override { return OpResult::Illegal; }
     void slice_end(cpu::Core &) override;
+    void reset_devices(cpu::Core &) override;
 
     /* ---- cpu::GuestMemory::Io ---- */
     u32 read(u32 addr, int size) override;
@@ -328,6 +332,17 @@ private:
         wake_.notify_all();
     }
     void drain_events();
+    std::unique_ptr<Net> net_;
+    std::vector<std::vector<u8>> frames_;     /* from the network, under io_mutex_ */
+    std::deque<std::vector<u8>> rx_;          /* the same, taken by the CPU's thread */
+    void post_frame(const u8 *p, size_t n)
+    {
+        std::lock_guard<std::mutex> l(io_mutex_);
+        if(frames_.size() >= 256) return;
+        frames_.emplace_back(p, p + n);
+        have_events_ = true;
+        wake_.notify_all();
+    }
 
     /* ---- SCSI ---- */
     struct Esp
@@ -418,13 +433,29 @@ private:
     u16 cam_[16][3] = {};
     u8 prom_[8] = {};
     u32 sonic_wide() const { return sonic_[1] & 0x20 ? 4 : 2; }
-    u16 sonic_get(u32 addr, int i) { u32 n = sonic_wide(); return n == 4 ? (u16)memory_.read32(addr + i * 4) : memory_.read16(addr + i * 2); }
-    void sonic_put(u32 addr, int i, u16 v) { if(sonic_wide() == 4) memory_.write32(addr + i * 4, v); else memory_.write16(addr + i * 2, v); }
+    /* Descriptors, in RAM only. A bad address reads as ones: end of list. */
+    u16 sonic_get(u32 addr, int i)
+    {
+        u32 n = sonic_wide();
+        const u8 *p = ram(addr + i * n, n);
+        return p ? p[n - 2] << 8 | p[n - 1] : 0xffff;
+    }
+    void sonic_put(u32 addr, int i, u16 v)
+    {
+        u32 n = sonic_wide();
+        if(u8 *p = ram(addr + i * n, n)) { if(n == 4) p[0] = p[1] = 0; p[n - 2] = v >> 8; p[n - 1] = v; }
+    }
+    u32 sonic_timer() const { return (u32)(std::max<i64>(sonic_wt_ - clock(), 0) / 200); }
+    void sonic_reset();
     void sonic_update() { bool on = sonic_[4] & sonic_[5]; if(on != sonic_irq_) { sonic_irq_ = on; if(classic()) nubus_irq(0, on); else update_irq(); } }
     void sonic_command(u16 c);
     void sonic_read_rra();
     u32 sonic_read(int reg);
     void sonic_write(int reg, u16 v);
+    bool sonic_stalled_ = false;              /* the last receive buffer is full */
+    u8 *ram(u32 addr, size_t n) { return addr < ram_size_ && n <= ram_size_ - addr ? ram_ + addr : nullptr; }
+    bool sonic_receive(const u8 *p, size_t n, bool loopback);
+    void sonic_drain();
     u32 djmemc_[16] = {}, iosb_[7] = { 1 };
 
     u32 io_read(u32 a, int size);
@@ -539,8 +570,7 @@ bool Quadra::init(std::string *error)
         sum ^= prom_[i];
     }
     prom_[7] = 0xff - sum;
-    sonic_[0] = 0x94;                     /* RST | STP | RXDIS */
-    sonic_[0x28] = 6;                     /* silicon revision */
+    sonic_reset();
 
     i64 now = clock();
     vbl60_ = now + VBL_NS;
@@ -551,6 +581,11 @@ bool Quadra::init(std::string *error)
     config.mmu = config.bus_errors = true;
     core_ = cpu::create_mame_68k(config, memory_, *this);
     core_->reset();
+    if(opt_.network)
+    {
+        net_ = Net::create([this](const u8 *p, size_t n) { post_frame(p, n); }, opt_.forwards);
+        if(!net_) fprintf(stderr, "q800: built without libslirp: no network\n");
+    }
     return true;
 }
 
@@ -558,11 +593,19 @@ bool Quadra::init(std::string *error)
 /* Time and interrupts                                                */
 /* ------------------------------------------------------------------ */
 
+/* The other devices are set up again by the ROM; the network card could
+ * write into the next system's memory. */
+void Quadra::reset_devices(cpu::Core &)
+{
+    sonic_reset();
+}
+
 void Quadra::slice_end(cpu::Core &core)
 {
     slices_.fetch_add(1, std::memory_order_relaxed);
     i64 now = clock();
     if(have_events_) drain_events();
+    if(!rx_.empty()) sonic_drain();
     if(now >= next_event()) run_timers(now);
     if(core.stopped() && level_ == 0)
     {
@@ -1117,6 +1160,8 @@ void Quadra::drain_events()
     {
         std::lock_guard<std::mutex> l(io_mutex_);
         events.swap(events_);
+        for(auto &f : frames_) if(rx_.size() < 256) rx_.push_back(std::move(f));
+        frames_.clear();
         have_events_ = false;
     }
     for(const Event &e : events)
@@ -2134,7 +2179,7 @@ u32 Quadra::swim_access(int reg, bool write, u8 v)
         {
             case 11: v = swim_.pram[swim_.pram_idx]; swim_.pram_idx = (swim_.pram_idx + 1) & 15; return v;
             case 12: return swim_.phase;
-            case 15: return swim_.phase == 0x77 ? 8 : 0;     /* no drive present */
+            case 15: return 8;                               /* no drive: its sense lines float high */
             default: return 0;
         }
     switch(reg)
@@ -2152,8 +2197,20 @@ u32 Quadra::swim_access(int reg, bool write, u8 v)
 }
 
 /* ------------------------------------------------------------------ */
-/* SONIC Ethernet, with the cable unplugged                           */
+/* SONIC Ethernet (DP83932)                                           */
 /* ------------------------------------------------------------------ */
+
+void Quadra::sonic_reset()
+{
+    memset(sonic_, 0, sizeof sonic_);
+    sonic_[0] = 0x94;                                        /* RST | STP | RXDIS */
+    sonic_[0x28] = 6;                                        /* silicon revision */
+    sonic_[0x13] = 0x2f8;                                    /* EOBC */
+    sonic_wt_ = NEVER;
+    sonic_stalled_ = false;
+    rx_.clear();
+    sonic_update();
+}
 
 void Quadra::sonic_read_rra()
 {
@@ -2165,25 +2222,138 @@ void Quadra::sonic_read_rra()
     sonic_[0x17] += sonic_wide() * 4;
     if(sonic_[0x17] == sonic_[0x16]) sonic_[0x17] = sonic_[0x15];
     if(sonic_[0x17] == sonic_[0x18]) sonic_[5] |= 0x20;      /* that was the last one */
+    sonic_stalled_ = false;
+}
+
+/* A frame without FCS from the network. False: no room for it yet. */
+bool Quadra::sonic_receive(const u8 *p, size_t n, bool loopback)
+{
+    if(!(sonic_[0] & 8) || n < 14) return true;              /* receiver off: lost, as on the wire */
+    u16 &rcr = sonic_[2], type = 0;
+    u16 dest[3];
+    for(int k = 0; k < 3; k++) dest[k] = p[k * 2] | p[k * 2 + 1] << 8;
+    bool broadcast = (dest[0] & dest[1] & dest[2]) == 0xffff, group = p[0] & 1;
+    if((rcr & 0x1000) && !group) {}                          /* promiscuous */
+    else if((rcr & 0x800) && group) type = 0x100;
+    else if((rcr & 0x2000) && broadcast) type = 0x80;
+    else
+    {
+        bool mine = false;
+        for(int i = 0; i < 16; i++) mine |= (sonic_[0x25] >> i & 1) && !memcmp(dest, cam_[i], 6);
+        if(!mine) return true;
+    }
+    if(sonic_stalled_)
+    {
+        /* Goes on once buffers were added and RBE was acknowledged. */
+        if((sonic_[5] & 0x20) || sonic_[0x17] == sonic_[0x18]) return false;
+        sonic_read_rra();
+        sonic_update();
+    }
+
+    u32 wide = sonic_wide(), length = (u32)n + 4, padded = (length + wide - 1) & ~(wide - 1);
+    u32 words = (u32)sonic_[0x12] << 16 | sonic_[0x11], at = (u32)sonic_[0x10] << 16 | sonic_[0x0f];
+    auto next_buffer = [&] { if(sonic_[0x17] == sonic_[0x18]) sonic_stalled_ = true; else sonic_read_rra(); };
+    rcr &= ~0x1cf;                                           /* the previous packet's status */
+    u8 *to = ram(at, padded);
+    if(padded > (i64)words * 2 || !to)
+    {
+        sonic_[5] |= 0x10;                                   /* RBAE */
+        sonic_[0x2b] = (sonic_[0x2b] & 0xff00) + 0x100;
+        next_buffer();
+        sonic_update();
+        return true;
+    }
+    auto descriptor = [&] { return (u32)sonic_[0x0d] << 16 | (sonic_[0x0e] & 0xfffe); };
+    if(sonic_[0x1f] & 1)                                     /* at the end of the list: has it grown? */
+    {
+        sonic_[0x1f] = sonic_get(descriptor(), 5);
+        if(sonic_[0x1f] & 1) return false;
+        sonic_put(descriptor(), 6, 0);
+        sonic_[0x0e] = sonic_[0x1f];
+    }
+
+    u32 crc = ~0u;
+    for(size_t i = 0; i < n; i++)
+    {
+        crc ^= p[i];
+        for(int bit = 0; bit < 8; bit++) crc = crc >> 1 ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+    crc = ~crc;
+    memcpy(to, p, n);
+    for(int i = 0; i < 4; i++) to[n + i] = crc >> i * 8;
+    memset(to + length, 0xff, padded - length);
+    sonic_[0x19] = at;
+    sonic_[0x1a] = at >> 16;
+    at += padded;
+    words -= padded / 2;
+    sonic_[0x0f] = at;
+    sonic_[0x10] = at >> 16;
+    sonic_[0x11] = words;
+    sonic_[0x12] = words >> 16;
+    bool last = words < sonic_[0x13];
+    rcr |= type | 1 | (last ? 0x40 : 0) | (loopback ? 2 : 0);
+
+    u32 rd = descriptor();
+    sonic_put(rd, 0, rcr);
+    sonic_put(rd, 1, (u16)length);
+    sonic_put(rd, 2, sonic_[0x19]);
+    sonic_put(rd, 3, sonic_[0x1a]);
+    sonic_put(rd, 4, sonic_[0x2b]);
+    sonic_[0x1f] = sonic_get(rd, 5);
+    if(sonic_[0x1f] & 1)
+        sonic_[5] |= 0x40;                                   /* RDE: descriptors exhausted */
+    else
+    {
+        sonic_put(rd, 6, 0);
+        sonic_[0x0e] = sonic_[0x1f];
+    }
+    sonic_[5] |= 0x400;                                      /* PKTRX */
+    sonic_[0x2b] = (sonic_[0x2b] & 0xff00) | ((sonic_[0x2b] + 1) & 0xff);
+    if(last)
+    {
+        sonic_[0x2b] = (sonic_[0x2b] & 0xff00) + 0x100;      /* a new buffer: next RBA number */
+        next_buffer();
+    }
+    sonic_update();
+    return true;
+}
+
+void Quadra::sonic_drain()
+{
+    while(!rx_.empty() && sonic_receive(rx_.front().data(), rx_.front().size(), false)) rx_.pop_front();
 }
 
 void Quadra::sonic_command(u16 c)
 {
     u16 &cr = sonic_[0];
     if((cr & 0x80) && !(c & 0x80)) { cr &= ~0x80; return; }
-    cr |= c & 0x3bf;
-    if(c & 0x02)                                             /* transmit: complete each packet, send nothing */
+    cr |= c & 0x3be;
+    if(c & 0x02)                                             /* transmit */
     {
         for(int packets = 0; packets < 256; packets++)
         {
             sonic_[0x20] = sonic_[7];
             u32 td = (u32)sonic_[6] << 16 | (sonic_[0x20] & 0xfffe);
             sonic_[3] = sonic_get(td, 1) & 0xf000;
-            sonic_[5] = sonic_[3] & 0x8000 ? sonic_[5] | 0x800 : sonic_[5] & ~0x800;
+            if(sonic_[3] & 0x8000) sonic_[5] |= 0x800;       /* PINT */
+            sonic_[8] = sonic_get(td, 2);
             sonic_[9] = sonic_get(td, 3);
+            std::vector<u8> frame;
+            for(int i = 0; i < sonic_[9]; i++)
+            {
+                sonic_[0x0a] = sonic_get(td, 4 + 3 * i);
+                sonic_[0x0b] = sonic_get(td, 5 + 3 * i);
+                sonic_[0x0c] = sonic_get(td, 6 + 3 * i);
+                const u8 *p = ram((u32)sonic_[0x0b] << 16 | sonic_[0x0a], sonic_[0x0c]);
+                if(!p || frame.size() + sonic_[0x0c] > 1600) { frame.clear(); break; }
+                frame.insert(frame.end(), p, p + sonic_[0x0c]);
+            }
+            if((sonic_[3] & 0x2000) && frame.size() > 4) frame.resize(frame.size() - 4);   /* it brought its own FCS */
+            if(sonic_[2] & 0x600) sonic_receive(frame.data(), frame.size(), true);
+            else if(net_ && frame.size() >= 14) net_->send(frame.data(), frame.size());
             sonic_[3] |= 1;                                  /* PTX */
             sonic_put(td, 0, sonic_[3] & 0xfff);
-            if(cr & 1) break;
+            if(c & 1) break;                                 /* HTX */
             sonic_[7] = sonic_get(td, 4 + 3 * sonic_[9]);
             if(sonic_[7] & 1) break;
         }
@@ -2192,9 +2362,16 @@ void Quadra::sonic_command(u16 c)
     }
     if(c & 0x04) cr &= ~8;
     if(c & 0x08) cr &= ~4;
-    if(c & 0x10) { cr &= ~0x20; sonic_wt_ = NEVER; }
-    if(c & 0x20) { cr &= ~0x10; sonic_wt_ = clock() + ((i64)sonic_[0x2a] << 16 | sonic_[0x29]) * 200; }
-    if(c & 0x80) { sonic_wt_ = NEVER; cr = (cr & ~0x303) | 0x84; }
+    if((c & 0x90) && sonic_wt_ != NEVER)                     /* the timer stops where it is */
+    {
+        u32 left = sonic_timer();
+        sonic_[0x29] = left;
+        sonic_[0x2a] = left >> 16;
+        sonic_wt_ = NEVER;
+    }
+    if(c & 0x10) cr &= ~0x20;
+    else if(c & 0x20) { cr &= ~0x10; sonic_wt_ = clock() + ((i64)sonic_[0x2a] << 16 | sonic_[0x29]) * 200; }
+    if(c & 0x80) { sonic_wt_ = NEVER; cr = (cr & ~0x30b) | 0x84; rx_.clear(); sonic_stalled_ = false; sonic_[0x1f] = 0; }
     if(c & 0x100) { sonic_read_rra(); cr &= ~0x100; }
     if(c & 0x200)
     {
@@ -2218,7 +2395,7 @@ u32 Quadra::sonic_read(int reg)
     if(reg >= 0x22 && reg <= 0x24) return sonic_[0] & 0x80 ? cam_[sonic_[0x21] & 15][0x24 - reg] : 0;
     if((reg == 0x29 || reg == 0x2a) && sonic_wt_ != NEVER)
     {
-        u32 left = (u32)(std::max<i64>(sonic_wt_ - clock(), 0) / 200);
+        u32 left = sonic_timer();
         return reg == 0x29 ? left & 0xffff : left >> 16;
     }
     return sonic_[reg];
@@ -2238,7 +2415,6 @@ void Quadra::sonic_write(int reg, u16 v)
         case 5:
             v &= sonic_[5];
             sonic_[5] &= ~v;
-            if(v & 0x20) sonic_read_rra();
             sonic_update();
             return;
         case 0x15: case 0x16: case 0x17: case 0x18: sonic_[reg] = v & (sonic_wide() == 4 ? 0xfffc : 0xfffe); return;
