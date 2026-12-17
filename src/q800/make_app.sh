@@ -1,11 +1,20 @@
 #!/bin/zsh
 # make_app.sh ROM RAW-DISK PRAM ICNS APP [APPS-DISK [WINWORLD-DISK]]: builds and packages the self-contained application.
+# make_app.sh APP: builds again with the ROM, disks, PRAM and icon that APP already has.
 set -e
 setopt pipefail
 here=${0:A:h}; root=$here/../..
-rom=${1:A} pram=${3:A} icon=${4:A} app=${5:A}
 typeset -A disks; names=(AUX3.img Apps.img WinWorld.img)   # by SCSI ID, from 1; main.mm gets them from Info.plist
-disks=(AUX3.img $2 Apps.img "$6" WinWorld.img "$7")
+if (( $# == 1 )); then
+  app=${1:A} r=${1:A}/Contents/Resources
+  rom=$r/f1acad13.rom pram=$r/pram.img icon=$r/AUX-311.icns
+  for name in $names; do [[ ! -f $r/$name ]] || disks[$name]=$r/$name; done
+else
+  rom=${1:A} pram=${3:A} icon=${4:A} app=${5:A}
+  disks=(AUX3.img $2 Apps.img "$6" WinWorld.img "$7")
+fi
+for f in $rom $pram $icon $disks[AUX3.img]; do [[ -f $f ]] || { print -u2 "make_app.sh: no file $f"; exit 1 }; done
+put() { [[ $1 -ef $2 ]] || cp -c $1 $2 }   # a file the application already has stays
 cmake -S $here -B $root/build-q800 -G Ninja -DCMAKE_C_COMPILER=/usr/bin/clang -DCMAKE_CXX_COMPILER=/usr/bin/clang++ \
   -DCMAKE_OBJCXX_COMPILER=/usr/bin/clang++ >/dev/null
 cmake --build $root/build-q800 -j4 | tail -1
@@ -13,14 +22,13 @@ res=$app/Contents/Resources
 mkdir -p $app/Contents/MacOS $res/source
 cp $root/build-q800/mac-phoenix-q800 $app/Contents/MacOS/AUX-311
 strip -x $app/Contents/MacOS/AUX-311
-cp $rom $res/f1acad13.rom
+put $rom $res/f1acad13.rom
 plist=
 for name in $names; do
-  rm -f $res/$name
-  [[ -z $disks[$name] ]] || { cp -c $disks[$name] $res/$name; plist+="<string>$name</string>" }
+  if [[ -z $disks[$name] ]]; then rm -f $res/$name; else put $disks[$name] $res/$name; plist+="<string>$name</string>"; fi
 done
-cp $pram $res/pram.img
-cp $icon $res/AUX-311.icns
+put $pram $res/pram.img
+put $icon $res/AUX-311.icns
 cp $here/aux-ftp $res/
 # GPL: the changes, and where the rest comes from.
 cp $root/LICENSE* $root/LICENSING.md $res/source/
