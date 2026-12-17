@@ -73,6 +73,9 @@ public:
     void map(uint32_t guest, uint64_t size, uint8_t *host);
     void unmap(uint32_t guest, uint64_t size);
     void set_io(Io *io) { io_ = io; }
+    /* One range a core with a TLB (Config::bus_errors) drops writes to: ROM. */
+    void set_read_only(uint32_t guest, uint32_t size) { ro_ = guest; ro_size_ = size; }
+    bool read_only(uint32_t a) const { return a - ro_ < ro_size_; }
     /* A 24-bit 68k ignores the top byte of every address (the Memory
      * Manager keeps flags there). Applied to every access and lookup. */
     void set_address_bits(int bits) { mask_ = bits >= 32 ? 0xFFFFFFFFu : (1u << bits) - 1; }
@@ -162,6 +165,7 @@ private:
     std::vector<Window> windows_;  /* for guest(): few and large */
     uint32_t mask_ = 0xFFFFFFFFu;
     Io *io_ = nullptr;
+    uint32_t ro_ = 0, ro_size_ = 0;
 
     uint32_t io_read(uint32_t a, int size) const;
     void io_write(uint32_t a, uint32_t v, int size);
@@ -274,6 +278,10 @@ struct Config
      * are no-ops and addresses are never translated, as every machine
      * here has run so far. Only the MAME core honours it. */
     bool mmu = false;
+    /* m68k 68040 (mame-68k): a real machine's bus: Io may call Core::
+     * bus_error(), every instruction can restart, and translations are
+     * cached in a TLB that the guest must flush, as the hardware's ATC. */
+    bool bus_errors = false;
     /* ppc (mame-ppc): data translation always on, every page mapped to
      * itself, whatever MSR says: what translating costs, with no tables
      * (--cpu-mmu, --executor-debug mmuppc; docs/executor/Speed.md). */
@@ -322,6 +330,12 @@ public:
      * Whether a 68k core also loads SSP and PC from the reset vectors
      * differs (Musashi does, UAE does not): set them afterwards. */
     virtual void reset() = 0;
+
+    /* From GuestMemory::Io, during an access: no device answered. The
+     * instruction is undone and takes an access error (Config::bus_errors). */
+    virtual void bus_error() {}
+    /* STOPped: nothing happens until an interrupt. */
+    virtual bool stopped() const { return false; }
 
     /* Run until a host op stops it, request_stop(), or a halt. */
     virtual StopReason run() = 0;

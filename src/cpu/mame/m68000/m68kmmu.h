@@ -183,6 +183,7 @@ void pmmu_atc_flush()
 	MMULOG("ATC flush: pc=%08x\n", m_ppc);
 	std::fill(std::begin(m_mmu_atc_tag), std::end(m_mmu_atc_tag), 0);
 	m_mmu_atc_rr = 0;
+	if (m_tlb_mem) tlb_flush(); // MacPhoenix
 }
 
 void pmmu_atc_flush_fc_ea(const u16 modes)

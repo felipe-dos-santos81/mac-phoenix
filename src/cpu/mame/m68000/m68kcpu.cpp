@@ -944,10 +944,9 @@ void m68000_musashi_device::execute_run()
 				int i;
 				u32 tmp_dar[16];
 
-				for (i = 15; i >= 0; i--)
-				{
-					tmp_dar[i] = REG_DA()[i];
-				}
+				memcpy(tmp_dar, REG_DA(), sizeof(tmp_dar));
+				// MacPhoenix: the condition codes too (ADDX and friends read X and Z)
+				const u32 tmp_x = m_x_flag, tmp_n = m_n_flag, tmp_z = m_not_z_flag, tmp_v = m_v_flag, tmp_c = m_c_flag;
 
 				m_mmu_tmp_buserror_occurred = false;
 
@@ -957,6 +956,25 @@ void m68000_musashi_device::execute_run()
 				if (!m_mmu_tmp_buserror_occurred)
 				{
 					u16 state = m_state_table[m_ir];
+					if ((m_ir & 0xf000) == 0xf000 && m_tlb_mem)
+					{
+						// MacPhoenix: an FPU instruction whose operand faults must
+						// not leave a result computed from it
+						extFloat80_t tmp_fpr[8];
+						memcpy(tmp_fpr, m_fpr, sizeof(tmp_fpr));
+						const auto tmp_fpsr = m_fpsr;
+						const auto tmp_fpiar = m_fpiar;
+						const auto tmp_pending = m_fpu_pending_exception;
+						(this->*m68k_handler_table[state])();
+						if (m_mmu_tmp_buserror_occurred)
+						{
+							memcpy(m_fpr, tmp_fpr, sizeof(tmp_fpr));
+							m_fpsr = tmp_fpsr;
+							m_fpiar = tmp_fpiar;
+							m_fpu_pending_exception = tmp_pending;
+						}
+					}
+					else
 					(this->*m68k_handler_table[state])();
 					m_icount -= m_cyc_instruction[m_ir];
 				}
@@ -966,6 +984,9 @@ void m68000_musashi_device::execute_run()
 					u32 sr;
 
 					m_mmu_tmp_buserror_occurred = false;
+					const bool bus_fault = m_tlb_bus_fault; // MacPhoenix
+					m_tlb_bus_fault = false;
+					m_x_flag = tmp_x; m_n_flag = tmp_n; m_not_z_flag = tmp_z; m_v_flag = tmp_v; m_c_flag = tmp_c;
 
 					// restore cpu address registers to value at start of instruction
 					for (i = 15; i >= 0; i--)
@@ -1014,7 +1035,7 @@ void m68000_musashi_device::execute_run()
 						}
 						else
 						{
-							m68ki_stack_frame_0111(sr, EXCEPTION_BUS_ERROR, m_ppc, m_mmu_tmp_buserror_address, true);
+							m68ki_stack_frame_0111(sr, EXCEPTION_BUS_ERROR, m_ppc, m_mmu_tmp_buserror_address, !bus_fault);
 						}
 
 						m68ki_jump_vector(EXCEPTION_BUS_ERROR);
@@ -1049,6 +1070,78 @@ void m68000_musashi_device::execute_run()
 }
 
 
+
+// MacPhoenix: the software TLB (m68kmusashi.h)
+void m68000_musashi_device::tlb_flush()
+{
+	for (int fc : { 1, 2, 5, 6 })
+	{
+		memset(m_tlb_rd[fc], 0, sizeof(m_tlb_rd[fc]));
+		memset(m_tlb_wr[fc], 0, sizeof(m_tlb_wr[fc]));
+	}
+}
+
+u32 m68000_musashi_device::tlb_read_slow(u32 address, u32 fc, int size)
+{
+	if (m_mmu_tmp_buserror_occurred)
+		return ~0;
+	const u32 off = address & 0xfff;
+	if (off > u32(0x1000 - size))
+	{
+		u32 value = 0;
+		for (int i = 0; i < size; i++)
+			value = value << 8 | (m68ki_read_8_fc(address + i, fc) & 0xff);
+		return value;
+	}
+	m_mmu_tmp_fc = fc;
+	m_mmu_tmp_rw = 1;
+	m_mmu_tmp_sz = size == 4 ? M68K_SZ_LONG : size == 2 ? M68K_SZ_WORD : M68K_SZ_BYTE;
+	const bool translated = (fc & 3) == 1 || (fc & 3) == 2;
+	const u32 phys = m_pmmu_enabled && translated ? pmmu_translate_addr(address, 1) : address;
+	if (m_mmu_tmp_buserror_occurred)
+		return ~0;
+	if (u8 *host = m_tlb_mem->host(phys))
+	{
+		if (translated)
+			m_tlb_rd[fc & 7][(address >> 12) & (TLB_SIZE - 1)] = { address - off + 1, host - off };
+		return size == 4 ? tlb_ld32(host) : size == 2 ? tlb_ld16(host) : *host;
+	}
+	m_tlb_logical = address;
+	return size == 4 ? m_tlb_mem->read32(phys) : size == 2 ? m_tlb_mem->read16(phys) : m_tlb_mem->read8(phys);
+}
+
+void m68000_musashi_device::tlb_write_slow(u32 address, u32 fc, u32 value, int size)
+{
+	if (m_mmu_tmp_buserror_occurred)
+		return;
+	const u32 off = address & 0xfff;
+	if (off > u32(0x1000 - size))
+	{
+		for (int i = 0; i < size; i++)
+			m68ki_write_8_fc(address + i, fc, (value >> (8 * (size - 1 - i))) & 0xff);
+		return;
+	}
+	m_mmu_tmp_fc = fc;
+	m_mmu_tmp_rw = 0;
+	m_mmu_tmp_sz = size == 4 ? M68K_SZ_LONG : size == 2 ? M68K_SZ_WORD : M68K_SZ_BYTE;
+	const bool translated = (fc & 3) == 1 || (fc & 3) == 2;
+	const u32 phys = m_pmmu_enabled && translated ? pmmu_translate_addr(address, 0) : address;
+	if (m_mmu_tmp_buserror_occurred || m_tlb_mem->read_only(phys))
+		return;
+	if (u8 *host = m_tlb_mem->host(phys))
+	{
+		if (translated)
+			m_tlb_wr[fc & 7][(address >> 12) & (TLB_SIZE - 1)] = { address - off + 1, host - off };
+		if (size == 4) tlb_st32(host, value);
+		else if (size == 2) tlb_st16(host, value);
+		else *host = u8(value);
+		return;
+	}
+	m_tlb_logical = address;
+	if (size == 4) m_tlb_mem->write32(phys, value);
+	else if (size == 2) m_tlb_mem->write16(phys, value);
+	else m_tlb_mem->write8(phys, value);
+}
 
 void m68000_musashi_device::init_cpu_common(void)
 {

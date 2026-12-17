@@ -534,6 +534,14 @@ understood.
   virtual `m68ki_host_op()`; the adapter overrides it to run `$71xx` host
   ops (marked "MacPhoenix"). `m68ki_exception_1010()`/`_1111()` likewise
   call `m68ki_trap_op()` (`cpu::Host::trap`).
+* `m68000/m68kcpu.h`, `m68kcpu.cpp`, `m68kmusashi.h`, `m68kmmu.h`,
+  `m68kops.cpp`, `m68k_in.lst`, only for `Config::bus_errors` (the Quadra
+  800, `docs/Q800.md`): a software TLB per function code in front of the
+  68040 table walk, flushed by PFLUSH and by writes to TC, the TTRs and the
+  root pointers; bus errors from the host in the middle of an access (SSW
+  without ATC); a faulted instruction restarts with its condition codes and
+  FPU registers restored; the format-7 frame carries the access size and
+  address. Opcode fetches skip the prefetch and the modelled cache then.
 * `powerpc/ppc.h`: virtual `ppc_host_op()` and `ppc_exception_hook()` with
   their `ppc_cfunc_*` CALLC targets; `ppc_set_translation_off()`.
 * `powerpc/ppcfe.cpp`: primary opcode 6 described as a sequence-ending

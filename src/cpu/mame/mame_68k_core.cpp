@@ -56,6 +56,8 @@ public:
           config_(config)
     {
         shim_bind_memory(memory, m_cpu_space_id);
+        if(config.bus_errors)
+            m_tlb_mem = &memory;
     }
 
     void device_start() override
@@ -110,9 +112,15 @@ public:
     bool m68ki_host_op() override;
     bool m68ki_trap_op() override;
     void clear_icache() { m68ki_ic_clear(); }
+    void bus_error()
+    {
+        m_tlb_bus_fault = true;
+        pmmu_set_buserror(m_tlb_logical);
+    }
 
     /* The Core reaches Musashi's state through these. */
     void run_slice() { execute_run(); }
+    void flush_tlb() { tlb_flush(); }
     u32 get_pc() const { return m_pc; }
     void jump(u32 pc) { m68ki_jump(pc); }
     u32 get_ppc() const { return m_ppc; }
@@ -168,6 +176,11 @@ public:
     void reset_now()
     {
         device_reset();
+        if(m_tlb_mem)
+        {
+            tlb_flush();
+            m_emmu_enabled = m_can_instruction_restart = true;
+        }
         m_run_mode = RUN_MODE_BERR_AERR_RESET;
         REG_SP() = m68ki_read_imm_32();
         m_pc = m68ki_read_imm_32();
@@ -317,6 +330,9 @@ public:
             dev_.icount() = 0;
     }
 
+    void bus_error() override { dev_.bus_error(); }
+    bool stopped() const override { return dev_.stopped(); }
+
     uint32_t pc() const override { return dev_.get_pc(); }
     void set_pc(uint32_t pc) override { dev_.jump(pc); }
     uint32_t reg(int id) const override { return dev_.get_reg(id); }
@@ -332,6 +348,7 @@ public:
     void restore_context(const void *src) override
     {
         dev_.restore_context(src);
+        dev_.flush_tlb();
         memcpy(&stop_flag_, (const char *)src + dev_.context_size(), sizeof stop_flag_);
         dev_.set_line(irq_); /* the saved line is stale */
     }

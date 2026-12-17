@@ -229,6 +229,21 @@ protected:
 	void init32mmu_no_smear(address_space &space, address_space &ospace);
 	void init32hmmu(address_space &space, address_space &ospace);
 
+	// MacPhoenix: software TLB over the GuestMemory's host pointers, one set
+	// per function code, for machines with a real MMU and bus errors (Config::
+	// bus_errors). Write entries exist only for pages whose M bit is set, so
+	// the table walk and the descriptor updates happen on the misses.
+	struct tlb_entry { u32 tag; u8 *host; };
+	static constexpr u32 TLB_SIZE = 256;
+	tlb_entry m_tlb_rd[8][TLB_SIZE] = {};
+	tlb_entry m_tlb_wr[8][TLB_SIZE] = {};
+	cpu::GuestMemory *m_tlb_mem = nullptr;        // non-null: TLB in use
+	u32 m_tlb_logical = 0;                        // logical address of the device access under way
+	bool m_tlb_bus_fault = false;                 // last fault was a bus error, not a translation fault
+	void tlb_flush();
+	u32 tlb_read_slow(u32 address, u32 fc, int size);
+	void tlb_write_slow(u32 address, u32 fc, u32 value, int size);
+
 	std::function<u16 (offs_t)> m_readimm16;      // Immediate read 16 bit
 	std::function<u8  (offs_t)> m_read8;
 	std::function<u16 (offs_t)> m_read16;
