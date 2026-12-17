@@ -111,6 +111,7 @@ public:
 
     bool m68ki_host_op() override;
     bool m68ki_trap_op() override;
+    void on_reset(std::function<void(int)> f) { m_reset_cb.set(std::move(f)); }
     void clear_icache() { m68ki_ic_clear(); }
     void bus_error()
     {
@@ -259,6 +260,7 @@ public:
         : dev_(config, memory), host_(host), memory_(memory)
     {
         dev_.core = this;
+        dev_.on_reset([this](int state) { if(state) host_.reset_devices(*this); });
         dev_.shim_start();
     }
 

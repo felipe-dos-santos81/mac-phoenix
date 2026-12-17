@@ -251,6 +251,10 @@ public:
      * clock (Executor). Only the MAME cores call it. */
     virtual void slice_end(Core &core) { (void)core; }
 
+    /* m68k: the RESET instruction, which resets the devices and not the
+     * CPU. Only mame-68k calls it. */
+    virtual void reset_devices(Core &core) { (void)core; }
+
     /* m68k: an A-line or F-line word, before the exception is taken. True
      * means the host handled it: the word counts as executed and the core
      * goes on at pc() (just past it), unless the host moved the PC. False:
