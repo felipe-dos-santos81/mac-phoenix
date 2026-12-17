@@ -1,56 +1,77 @@
-#!/usr/bin/env python3
-"""Copy files between this Mac and A/UX (running in AUX-311.app).
+#!/usr/bin/perl
+# Copy files between this Mac and A/UX (running in AUX-311.app).
+#
+#   aux-ftp ls [DIR]
+#   aux-ftp get REMOTE [LOCAL]
+#   aux-ftp put LOCAL [REMOTE]
+#
+# Remote paths are relative to the account's home directory. It asks for the
+# account (not root: A/UX refuses it) unless AUX_USER and AUX_PASS are set.
+# Port: AUX_PORT (default 2122). Binary mode. It gives up after AUX_TIMEOUT
+# seconds without an answer (default 30).
+#
+# Why not a normal FTP client: the emulator's user-mode network only lets the
+# Mac reach the guest's FTP control port (127.0.0.1:2122). Passive data ports
+# are not forwarded, and in active mode the guest must connect back to 10.0.2.2
+# (the Mac as seen from the guest), not to 127.0.0.1, so PORT announces that.
+use strict;
+use warnings;
 
-  aux-ftp ls [DIR]
-  aux-ftp get REMOTE [LOCAL]
-  aux-ftp put LOCAL [REMOTE]
+package AuxFTP;
+use parent 'Net::FTP';
+sub _PORT { my ($f, $p) = @_; $p =~ s/^\d+,\d+,\d+,\d+/10,0,2,2/; $f->SUPER::_PORT($p) }
 
-Remote paths are relative to the account's home directory. It asks for the
-account (not root: A/UX refuses it) unless AUX_USER and AUX_PASS are set.
-Port: AUX_PORT (default 2122). Binary mode.
+package main;
+use File::Basename;
+use IO::Handle;
 
-Why not a normal FTP client: the emulator's user-mode network only lets the
-Mac reach the guest's FTP control port (127.0.0.1:2122). Passive data ports
-are not forwarded, and in active mode the guest must connect back to 10.0.2.2
-(the Mac as seen from the guest), not to 127.0.0.1, so PORT announces that.
-"""
-import ftplib, getpass, os, socket, sys
+my ($what, $from, $to) = @ARGV;
+if(!$what || $what !~ /^(ls|get|put)$/ || ($what ne 'ls' && !defined $from))
+{
+    open my $me, '<', $0;
+    while(<$me>) { next if /^#!/; last unless s/^# ?//; print STDERR $_ }
+    exit 2;
+}
+sub ask
+{
+    my ($prompt, $hidden) = @_;
+    print STDERR $prompt;
+    local $SIG{INT} = sub { system 'stty', 'echo'; exit 130 } if $hidden;
+    system 'stty', '-echo' if $hidden;
+    my $line = <STDIN>;
+    if($hidden) { system 'stty', 'echo'; print STDERR "\n" }
+    chomp $line if defined $line;
+    return $line // '';
+}
 
-
-class AUXFTP(ftplib.FTP):
-    def makeport(self):
-        s = socket.create_server(("127.0.0.1", 0))
-        self.sendport("10.0.2.2", s.getsockname()[1])
-        return s
-
-
-def main(a):
-    if not a or a[0] not in ("ls", "get", "put") or (a[0] != "ls" and len(a) < 2):
-        sys.exit(__doc__)
-    f = AUXFTP()
-    f.connect("127.0.0.1", int(os.environ.get("AUX_PORT", 2122)), timeout=30)
-    f.login(os.environ.get("AUX_USER") or input("A/UX account: "), os.environ.get("AUX_PASS") or getpass.getpass())
-    f.set_pasv(False)
-    if a[0] == "ls":
-        f.retrlines(" ".join(["LIST"] + a[1:2]))  # this ftpd rejects "LIST "
-    elif a[0] == "get":
-        local = a[2] if len(a) > 2 else os.path.basename(a[1])
-        part = local + ".part"  # a failed get keeps the old file
-        try:
-            with open(part, "wb") as out:
-                f.retrbinary("RETR " + a[1], out.write)
-            os.replace(part, local)
-        finally:
-            if os.path.exists(part):
-                os.remove(part)
-    else:
-        with open(a[1], "rb") as src:
-            f.storbinary("STOR " + (a[2] if len(a) > 2 else os.path.basename(a[1])), src)
-    f.quit()
-
-
-if __name__ == "__main__":
-    try:
-        main(sys.argv[1:])
-    except ftplib.all_errors as e:  # OSError too
-        sys.exit("aux-ftp: %s" % e)
+my $ftp = AuxFTP->new('127.0.0.1', Port => $ENV{AUX_PORT} || 2122, Passive => 0, Timeout => $ENV{AUX_TIMEOUT} || 30)
+    or die "aux-ftp: no answer from A/UX: $@\n";
+sub why                                     # what went wrong, for the user
+{
+    my $m = $ftp->message;
+    return "A/UX did not open the data connection\n" if $ftp->code =~ /^1/;
+    return $m =~ /\S/ ? $m =~ s/\n*$/\n/r : "the connection was lost\n";
+}
+sub check { my ($ok) = @_; die 'aux-ftp: ' . why() if !$ok; return $ok }
+my $user = $ENV{AUX_USER} || ask('A/UX account: ');
+check($ftp->login($user, $ENV{AUX_PASS} // ask('Password: ', -t STDIN)));
+check($ftp->binary);
+if($what eq 'ls')
+{
+    print "$_\n" for @{ check(scalar $ftp->dir(defined $from ? $from : ())) };
+}
+elsif($what eq 'get')
+{
+    $to //= basename($from);
+    my $part = "$to.part";                  # a failed get keeps the old file
+    open my $out, '>', $part or die "aux-ftp: $part: $!\n";
+    my $ok = $ftp->get($from, $out) && close $out;
+    if(!$ok) { my $why = why(); unlink $part; die "aux-ftp: $why" }
+    rename $part, $to or die "aux-ftp: $to: $!\n";
+}
+else
+{
+    open my $in, '<', $from or die "aux-ftp: $from: $!\n";
+    check($ftp->put($in, $to // basename($from)));
+}
+$ftp->quit;

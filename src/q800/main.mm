@@ -23,6 +23,7 @@
 #include <sstream>
 #include <copyfile.h>
 #include <signal.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
@@ -340,10 +341,12 @@ static int headless()
     return 0;
 }
 
+static bool no_window;
+
 static int fail(const std::string &message)
 {
     fprintf(stderr, "%s\n", message.c_str());
-    if(!isatty(2))
+    if(!no_window && !isatty(2))
     {
         [NSApplication sharedApplication];
         NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
@@ -362,7 +365,6 @@ int main(int argc, char **argv)
     {
         q800::Options o;
         double scale = 1;
-        bool no_window = false;
         NSString *title = NSBundle.mainBundle.infoDictionary[@"CFBundleName"] ?: @"Quadra 800";
         for(int i = 1; i < argc; i++)
         {
@@ -398,20 +400,27 @@ int main(int argc, char **argv)
             [fm createDirectoryAtPath:state withIntermediateDirectories:YES attributes:nil error:nil];
             freopen([library stringByAppendingPathComponent:@"Logs/AUX-311.log"].fileSystemRepresentation, "w", stderr);
             setvbuf(stderr, nullptr, _IOLBF, 0);
-            for(NSString *name in @[ @"AUX3.img", @"Apps.img", @"pram.img" ])
+            /* Copied under another name, so an interrupted copy is never used;
+             * one instance at a time. */
+            int lock = open(state.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+            if(lock < 0 || flock(lock, LOCK_EX)) return fail(std::string("Could not use ") + state.UTF8String + ": " + strerror(errno));
+            NSArray<NSString *> *disks = NSBundle.mainBundle.infoDictionary[@"Q800Disks"];   /* make_app.sh; SCSI IDs from 1 */
+            for(NSString *name in [disks arrayByAddingObject:@"pram.img"])
             {
-                NSString *to = [state stringByAppendingPathComponent:name], *part = [to stringByAppendingString:@".part"];
-                if([fm fileExistsAtPath:to] || ![fm fileExistsAtPath:[res stringByAppendingPathComponent:name]]) continue;
+                NSString *from = [res stringByAppendingPathComponent:name], *to = [state stringByAppendingPathComponent:name];
+                NSString *part = [to stringByAppendingString:@".part"];
+                if([fm fileExistsAtPath:to]) continue;
+                struct stat st;
+                if(!lstat(to.fileSystemRepresentation, &st))
+                    return fail(std::string(to.UTF8String) + " is a link to a file that is missing. Is its drive connected?");
                 unlink(part.fileSystemRepresentation);
-                /* Copied under another name, so an interrupted copy is never used. */
-                if(copyfile([res stringByAppendingPathComponent:name].fileSystemRepresentation, part.fileSystemRepresentation, nullptr,
-                            COPYFILE_CLONE | COPYFILE_DATA_SPARSE) ||
+                if(copyfile(from.fileSystemRepresentation, part.fileSystemRepresentation, nullptr, COPYFILE_CLONE | COPYFILE_DATA_SPARSE) ||
                    chmod(part.fileSystemRepresentation, 0644) || rename(part.fileSystemRepresentation, to.fileSystemRepresentation))
                     return fail(std::string("Could not copy ") + name.UTF8String + " to " + state.UTF8String + ": " + strerror(errno));
             }
+            flock(lock, LOCK_UN);
             o.rom = [res stringByAppendingPathComponent:@"f1acad13.rom"].UTF8String;
-            for(NSString *name in @[ @"AUX3.img", @"Apps.img" ])
-                if(NSString *path = [state stringByAppendingPathComponent:name]; [fm fileExistsAtPath:path]) o.disks.push_back(path.UTF8String);
+            for(NSString *name in disks) o.disks.push_back([state stringByAppendingPathComponent:name].UTF8String);
             o.pram = [state stringByAppendingPathComponent:@"pram.img"].UTF8String;
             scale = 1.4;
             o.network = true;
