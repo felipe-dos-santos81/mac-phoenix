@@ -73,9 +73,10 @@ public:
     void map(uint32_t guest, uint64_t size, uint8_t *host);
     void unmap(uint32_t guest, uint64_t size);
     void set_io(Io *io) { io_ = io; }
-    /* One range a core with a TLB (Config::bus_errors) drops writes to: ROM. */
-    void set_read_only(uint32_t guest, uint32_t size) { ro_ = guest; ro_size_ = size; }
-    bool read_only(uint32_t a) const { return a - ro_ < ro_size_; }
+    /* One range (ROM) that a core with a TLB (Config::bus_errors) drops its
+     * writes to. Nothing else looks at it: write8() and friends do write. */
+    void set_tlb_read_only(uint32_t guest, uint32_t size) { ro_ = guest; ro_size_ = size; }
+    bool tlb_read_only(uint32_t a) const { return a - ro_ < ro_size_; }
     /* A 24-bit 68k ignores the top byte of every address (the Memory
      * Manager keeps flags there). Applied to every access and lookup. */
     void set_address_bits(int bits) { mask_ = bits >= 32 ? 0xFFFFFFFFu : (1u << bits) - 1; }

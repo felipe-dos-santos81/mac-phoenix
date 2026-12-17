@@ -538,7 +538,7 @@ bool Quadra::init(std::string *error)
     memory_.map(0x40000000, ROM_SIZE, rom_.data());
     memory_.map(ROM_BASE, ROM_SIZE, rom_.data());
     memory_.map(VRAM_BASE, VRAM_SIZE, vram_.data());
-    memory_.set_read_only(0x40000000, 0x10000000);
+    memory_.set_tlb_read_only(0x40000000, 0x10000000);
     memory_.set_io(this);
 
     /* Reset vectors: the ROM's SSP, and its entry point where it lives. */

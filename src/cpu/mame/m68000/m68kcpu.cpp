@@ -944,7 +944,10 @@ void m68000_musashi_device::execute_run()
 				int i;
 				u32 tmp_dar[16];
 
-				memcpy(tmp_dar, REG_DA(), sizeof(tmp_dar));
+				for (i = 15; i >= 0; i--)
+				{
+					tmp_dar[i] = REG_DA()[i];
+				}
 				// MacPhoenix: the condition codes too (ADDX and friends read X and Z)
 				const u32 tmp_x = m_x_flag, tmp_n = m_n_flag, tmp_z = m_not_z_flag, tmp_v = m_v_flag, tmp_c = m_c_flag;
 
@@ -986,7 +989,10 @@ void m68000_musashi_device::execute_run()
 					m_mmu_tmp_buserror_occurred = false;
 					const bool bus_fault = m_tlb_bus_fault; // MacPhoenix
 					m_tlb_bus_fault = false;
-					m_x_flag = tmp_x; m_n_flag = tmp_n; m_not_z_flag = tmp_z; m_v_flag = tmp_v; m_c_flag = tmp_c;
+					if (m_tlb_mem)
+					{
+						m_x_flag = tmp_x; m_n_flag = tmp_n; m_not_z_flag = tmp_z; m_v_flag = tmp_v; m_c_flag = tmp_c;
+					}
 
 					// restore cpu address registers to value at start of instruction
 					for (i = 15; i >= 0; i--)
@@ -1126,7 +1132,7 @@ void m68000_musashi_device::tlb_write_slow(u32 address, u32 fc, u32 value, int s
 	m_mmu_tmp_sz = size == 4 ? M68K_SZ_LONG : size == 2 ? M68K_SZ_WORD : M68K_SZ_BYTE;
 	const bool translated = (fc & 3) == 1 || (fc & 3) == 2;
 	const u32 phys = m_pmmu_enabled && translated ? pmmu_translate_addr(address, 0) : address;
-	if (m_mmu_tmp_buserror_occurred || m_tlb_mem->read_only(phys))
+	if (m_mmu_tmp_buserror_occurred || m_tlb_mem->tlb_read_only(phys))
 		return;
 	if (u8 *host = m_tlb_mem->host(phys))
 	{

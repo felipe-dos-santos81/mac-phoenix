@@ -20835,34 +20835,27 @@ void m68000_musashi_device::x4e7b_movec_l_4()
 				m_pmmu_enabled = 0;
 			}
 			m_can_instruction_restart = m_pmmu_enabled || m_emmu_enabled;
-			if (m_tlb_mem) tlb_flush(); // MacPhoenix
 			break;
 		case 0x004:         /* ITT0 */
 			m_mmu_itt0 = REG_DA()[(word2 >> 12) & 15];
-			if (m_tlb_mem) tlb_flush(); // MacPhoenix
 			break;
 		case 0x005:         /* ITT1 */
 			m_mmu_itt1 = REG_DA()[(word2 >> 12) & 15];
-			if (m_tlb_mem) tlb_flush(); // MacPhoenix
 			break;
 		case 0x006:         /* DTT0 */
 			m_mmu_dtt0 = REG_DA()[(word2 >> 12) & 15];
-			if (m_tlb_mem) tlb_flush(); // MacPhoenix
 			break;
 		case 0x007:         /* DTT1 */
 			m_mmu_dtt1 = REG_DA()[(word2 >> 12) & 15];
-			if (m_tlb_mem) tlb_flush(); // MacPhoenix
 			break;
 		case 0x805:         /* MMUSR */
 			m_mmu_sr_040 = REG_DA()[(word2 >> 12) & 15];
 			break;
 		case 0x806:         /* URP */
 			m_mmu_urp_aptr = REG_DA()[(word2 >> 12) & 15];
-			if (m_tlb_mem) tlb_flush(); // MacPhoenix
 			break;
 		case 0x807:         /* SRP */
 			m_mmu_srp_aptr = REG_DA()[(word2 >> 12) & 15];
-			if (m_tlb_mem) tlb_flush(); // MacPhoenix
 			break;
 		default:
 			if(m_cpu_type == CPU_TYPE_COLDFIRE) {
@@ -20893,6 +20886,7 @@ void m68000_musashi_device::x4e7b_movec_l_4()
 			m68ki_exception_illegal();
 			break;
 		}
+		if (m_tlb_mem && tlb_depends_on(word2 & 0xfff)) tlb_flush(); // MacPhoenix
 	} else {
 		m68ki_exception_privilege_violation();
 	}

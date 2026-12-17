@@ -624,12 +624,6 @@ inline u32 m68ki_ic_readimm16(u32 address)
 /* Handles all immediate reads, does address error check, function code setting,
  * and prefetching if they are enabled in m68kconf.h
  */
-// MacPhoenix: big-endian host memory accesses for the TLB paths
-static inline u32 tlb_ld16(const u8 *p) { u16 v; memcpy(&v, p, 2); return u16(__builtin_bswap16(v)); }
-static inline u32 tlb_ld32(const u8 *p) { u32 v; memcpy(&v, p, 4); return __builtin_bswap32(v); }
-static inline void tlb_st16(u8 *p, u32 value) { u16 v = __builtin_bswap16(u16(value)); memcpy(p, &v, 2); }
-static inline void tlb_st32(u8 *p, u32 value) { u32 v = __builtin_bswap32(value); memcpy(p, &v, 4); }
-
 inline u32 m68ki_read_imm_16()
 {
 	if (m_tlb_mem) // MacPhoenix: no prefetch and no instruction cache: always coherent
@@ -713,11 +707,8 @@ inline u32 m68ki_read_8_fc(u32 address, u32 fc)
 {
 	if (m_tlb_mem) // MacPhoenix
 	{
-		const tlb_entry &e = m_tlb_rd[fc & 7][(address >> 12) & (TLB_SIZE - 1)];
-		const u32 off = address & 0xfff;
-		if (e.tag == (address - off + 1) && off <= 0x1000 - 1)
-			return e.host[off];
-		return tlb_read_slow(address, fc, 1);
+		const u8 *p = tlb_hit(m_tlb_rd[fc & 7], address, 1);
+		return p ? *p : tlb_read_slow(address, fc, 1);
 	}
 	m_mmu_tmp_fc = fc;
 	m_mmu_tmp_rw = 1;
@@ -738,11 +729,8 @@ inline u32 m68ki_read_16_fc(u32 address, u32 fc)
 {
 	if (m_tlb_mem) // MacPhoenix
 	{
-		const tlb_entry &e = m_tlb_rd[fc & 7][(address >> 12) & (TLB_SIZE - 1)];
-		const u32 off = address & 0xfff;
-		if (e.tag == (address - off + 1) && off <= 0x1000 - 2)
-			return tlb_ld16(e.host + off);
-		return tlb_read_slow(address, fc, 2);
+		const u8 *p = tlb_hit(m_tlb_rd[fc & 7], address, 2);
+		return p ? tlb_ld16(p) : tlb_read_slow(address, fc, 2);
 	}
 	if (CPU_TYPE_IS_010_LESS())
 	{
@@ -764,11 +752,8 @@ inline u32 m68ki_read_32_fc(u32 address, u32 fc)
 {
 	if (m_tlb_mem) // MacPhoenix
 	{
-		const tlb_entry &e = m_tlb_rd[fc & 7][(address >> 12) & (TLB_SIZE - 1)];
-		const u32 off = address & 0xfff;
-		if (e.tag == (address - off + 1) && off <= 0x1000 - 4)
-			return tlb_ld32(e.host + off);
-		return tlb_read_slow(address, fc, 4);
+		const u8 *p = tlb_hit(m_tlb_rd[fc & 7], address, 4);
+		return p ? tlb_ld32(p) : tlb_read_slow(address, fc, 4);
 	}
 	if (CPU_TYPE_IS_010_LESS())
 	{
@@ -791,10 +776,8 @@ inline void m68ki_write_8_fc(u32 address, u32 fc, u32 value)
 {
 	if (m_tlb_mem) // MacPhoenix
 	{
-		const tlb_entry &e = m_tlb_wr[fc & 7][(address >> 12) & (TLB_SIZE - 1)];
-		const u32 off = address & 0xfff;
-		if (e.tag == (address - off + 1) && off <= 0x1000 - 1 && !m_mmu_tmp_buserror_occurred)
-			e.host[off] = u8(value);
+		if (u8 *p = tlb_hit(m_tlb_wr[fc & 7], address, 1); p && !m_mmu_tmp_buserror_occurred)
+			*p = u8(value);
 		else
 			tlb_write_slow(address, fc, value, 1);
 		return;
@@ -816,10 +799,8 @@ inline void m68ki_write_16_fc(u32 address, u32 fc, u32 value)
 {
 	if (m_tlb_mem) // MacPhoenix
 	{
-		const tlb_entry &e = m_tlb_wr[fc & 7][(address >> 12) & (TLB_SIZE - 1)];
-		const u32 off = address & 0xfff;
-		if (e.tag == (address - off + 1) && off <= 0x1000 - 2 && !m_mmu_tmp_buserror_occurred)
-			tlb_st16(e.host + off, value);
+		if (u8 *p = tlb_hit(m_tlb_wr[fc & 7], address, 2); p && !m_mmu_tmp_buserror_occurred)
+			tlb_st16(p, value);
 		else
 			tlb_write_slow(address, fc, value, 2);
 		return;
@@ -845,10 +826,8 @@ inline void m68ki_write_32_fc(u32 address, u32 fc, u32 value)
 {
 	if (m_tlb_mem) // MacPhoenix
 	{
-		const tlb_entry &e = m_tlb_wr[fc & 7][(address >> 12) & (TLB_SIZE - 1)];
-		const u32 off = address & 0xfff;
-		if (e.tag == (address - off + 1) && off <= 0x1000 - 4 && !m_mmu_tmp_buserror_occurred)
-			tlb_st32(e.host + off, value);
+		if (u8 *p = tlb_hit(m_tlb_wr[fc & 7], address, 4); p && !m_mmu_tmp_buserror_occurred)
+			tlb_st32(p, value);
 		else
 			tlb_write_slow(address, fc, value, 4);
 		return;
@@ -1597,7 +1576,7 @@ inline void m68ki_stack_frame_0111(u32 sr, u32 vector, u32 pc, u32 fault_address
 {
 	int orig_rw = m_mmu_tmp_buserror_rw;    // this gets splatted by the following pushes, so save it now
 	int orig_fc = m_mmu_tmp_buserror_fc;
-	int orig_sz = m_mmu_tmp_buserror_sz;    // MacPhoenix: SSW SIZE (long 0, byte 1, word 2)
+	int orig_sz = m_tlb_mem ? m_mmu_tmp_buserror_sz : 0;    // MacPhoenix: SSW SIZE (long 0, byte 1, word 2)
 
 	/* INTERNAL REGISTERS (18 words) */
 	m68ki_push_32(0);
@@ -1608,7 +1587,7 @@ inline void m68ki_stack_frame_0111(u32 sr, u32 vector, u32 pc, u32 fault_address
 	m68ki_push_32(0);
 	m68ki_push_32(0);
 	m68ki_push_32(0);
-	m68ki_push_32(fault_address); // MacPhoenix: WB3A
+	m68ki_push_32(m_tlb_mem ? fault_address : 0); // MacPhoenix: WB3A
 
 	/* FAULT ADDRESS (2 words) */
 	m68ki_push_32(fault_address);

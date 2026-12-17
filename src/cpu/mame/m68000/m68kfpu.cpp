@@ -1675,6 +1675,22 @@ void m68000_musashi_device::WRITE_EA_PACK(int mode, int reg, int k, extFloat80_t
 	}
 }
 
+// MacPhoenix: see fpgen_rm_reg
+static void normalize_operand(extFloat80_t &x)
+{
+	int exp = x.signExp & 0x7fff;
+	if (!exp || exp == 0x7fff || (x.signif >> 63))
+		return;
+	if (!x.signif)
+		exp = 0;
+	else
+		for (; !(x.signif >> 63) && exp > 1; exp--)
+			x.signif <<= 1;
+	if (!(x.signif >> 63))
+		exp = 0;
+	x.signExp = (x.signExp & 0x8000) | exp;
+}
+
 void m68000_musashi_device::fpgen_rm_reg(u16 w2)
 {
 	// arithmetic instructions record their address for exception handlers
@@ -1892,6 +1908,13 @@ void m68000_musashi_device::fpgen_rm_reg(u16 w2)
 	}
 
 	LOGMASKED(LOG_INSTRUCTIONS, "FPU: opmode %02x (PC=%08x)\n", opmode, m_ppc);
+	// MacPhoenix: the 68040 traps on unnormalized operands and its support code normalizes them;
+	// softfloat takes them as normalized. A/UX's SANE makes them (comp to extended: 0x403e, integer).
+	if (m_tlb_mem)
+	{
+		normalize_operand(source);
+		normalize_operand(m_fpr[dst]);
+	}
 	const extFloat80_t dstCopy = m_fpr[dst];
 	if (opmode != 0)
 	{

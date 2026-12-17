@@ -293,7 +293,7 @@ struct Machine
     TestHost host;
     std::unique_ptr<cpu::Core> core;
 
-    explicit Machine(const uint16_t *program, size_t words)
+    explicit Machine(const uint16_t *program, size_t words, bool bus_errors = false)
         : ram(cpu::GuestMemory::PAGE_BYTES)
     {
         mem.map(0, ram.size(), ram.data());
@@ -305,9 +305,147 @@ struct Machine
         config.arch = cpu::Arch::M68K;
         config.model = 68040;
         config.fpu = true;
+        config.mmu = config.bus_errors = bus_errors;
         core = cpu::create_mame_68k(config, mem, host);
     }
+    uint32_t reg(int id) const { return core->reg(id); }
 };
+
+/* A device that answers only when told to. */
+struct Device final : cpu::GuestMemory::Io
+{
+    cpu::Core *core = nullptr;
+    bool answers = false;
+    uint32_t written = 0;
+    uint32_t read(uint32_t, int) override { if(!answers) core->bus_error(); return 0x12345678; }
+    void write(uint32_t, uint32_t v, int) override { if(answers) written = v; else core->bus_error(); }
+};
+
+/* Config::bus_errors: the faulting instruction is undone, its frame says what
+ * happened, and RTE runs it again. The handler at $3000 is a host op and RTE. */
+void test_bus_errors()
+{
+    using namespace cpu::m68k;
+    static const uint16_t prog[] = {
+        0x207C, 0xF000, 0x0000,          /* 1000 movea.l #$f0000000,a0 */
+        0x2018,                          /* 1006 move.l (a0)+,d0   faults */
+        0x7100,                          /* 1008 */
+        0x227C, 0xF000, 0x0004,          /* 100a movea.l #$f0000004,a1 */
+        0x207C, 0x0000, 0x2004,          /* 1010 movea.l #$2004,a0 */
+        0x44FC, 0x0014,                  /* 1016 move.w #$14,ccr   X and Z */
+        0xD388,                          /* 101a addx.l -(a0),-(a1)   reads, then faults */
+        0x7100,                          /* 101c */
+    };
+    Machine m(prog, sizeof prog / 2, true);
+    Device device;
+    device.core = m.core.get();
+    m.mem.set_io(&device);
+    m.mem.write32(8, 0x3000);
+    m.mem.write16(0x3000, 0x7100);
+    m.mem.write16(0x3002, 0x4E73);
+    m.mem.write32(0x2000, 1);
+    m.core->reset();
+
+    CHECK(m.core->run() == cpu::StopReason::HostOp);
+    CHECK(m.core->pc() == 0x3000);
+    CHECK(m.reg(A0) == 0xF0000000);                          /* the postincrement is undone */
+    CHECK(m.reg(D0) == 0);
+    uint32_t sp = m.reg(A7);
+    CHECK(m.mem.read32(sp + 2) == 0x1006);
+    CHECK(m.mem.read16(sp + 6) == 0x7008);                   /* format 7, vector 2 */
+    CHECK(m.mem.read16(sp + 12) == 0x0105);                  /* SSW: read, long, supervisor data, not the MMU */
+    CHECK(m.mem.read32(sp + 20) == 0xF0000000);
+
+    device.answers = true;
+    m.core->set_pc(0x3002);
+    CHECK(m.core->run() == cpu::StopReason::HostOp);
+    CHECK(m.core->pc() == 0x1008);
+    CHECK(m.reg(D0) == 0x12345678);
+    CHECK(m.reg(A0) == 0xF0000004);
+    CHECK(m.reg(A7) == 0x8000);
+
+    /* ADDX reads X and leaves Z alone: both must survive the first try. */
+    device.answers = false;
+    m.core->set_pc(0x100A);
+    CHECK(m.core->run() == cpu::StopReason::HostOp);
+    CHECK(m.core->pc() == 0x3000);
+    sp = m.reg(A7);
+    CHECK((m.mem.read16(sp) & 0x1F) == 0x14);
+    CHECK(m.reg(A0) == 0x2004 && m.reg(A1) == 0xF0000004);
+    device.answers = true;
+    m.core->set_pc(0x3002);
+    CHECK(m.core->run() == cpu::StopReason::HostOp);
+    CHECK(m.core->pc() == 0x101C);
+    CHECK(device.written == 0x12345678 + 1 + 1);
+}
+
+/* The TLB behind Config::bus_errors: logical $5000 is moved from one page to
+ * another, and write protected, under the guest's feet. */
+void test_tlb()
+{
+    using namespace cpu::m68k;
+    static const uint16_t prog[] = {
+        0x203C, 0x0000, 0x9000,          /* 1000 move.l #$9000,d0 */
+        0x4E7B, 0x0806, 0x4E7B, 0x0807,  /* 1006 movec d0,urp ; movec d0,srp */
+        0x203C, 0x0000, 0x8000,          /* 100e move.l #$8000,d0 */
+        0x4E7B, 0x0003,                  /* 1014 movec d0,tc       4 KB pages */
+        0x207C, 0x0000, 0x5000,          /* 1018 movea.l #$5000,a0 */
+        0x2210,                          /* 101e move.l (a0),d1 */
+        0x7100,                          /* 1020 */
+        0x2410,                          /* 1022 move.l (a0),d2 */
+        0xF518,                          /* 1024 pflusha */
+        0x2610,                          /* 1026 move.l (a0),d3 */
+        0x7100,                          /* 1028 */
+        0x2083,                          /* 102a move.l d3,(a0) */
+        0x7100,                          /* 102c */
+        0x4E7B, 0x0806,                  /* 102e movec d0,urp      flushes too */
+        0x2081,                          /* 1032 move.l d1,(a0)    faults */
+        0x7100,                          /* 1034 */
+        0x23C1, 0x0000, 0xA000,          /* 1036 move.l d1,$a000   "ROM" */
+        0x7100,                          /* 103c */
+    };
+    Machine m(prog, sizeof prog / 2, true);
+    auto pte = [&](uint32_t page) -> uint32_t { return 0x9400 + page * 4; };
+    m.mem.write32(0x9000, 0x9200 | 3);                       /* root, pointer, 16 pages mapped to themselves */
+    m.mem.write32(0x9200, 0x9400 | 3);
+    for(uint32_t p = 0; p < 16; p++) m.mem.write32(pte(p), p << 12 | 1);
+    m.mem.write32(8, 0x3000);
+    m.mem.write16(0x3000, 0x7100);
+    m.mem.write32(0x5000, 0x55555555);
+    m.mem.write32(0x6000, 0x66666666);
+    m.mem.write32(0xA000, 0x77777777);
+    m.mem.set_tlb_read_only(0xA000, 0x1000);
+    m.core->reset();
+
+    CHECK(m.core->run() == cpu::StopReason::HostOp);
+    CHECK(m.reg(D1) == 0x55555555);
+    m.mem.write32(pte(5), 0x6000 | 1);
+    m.core->set_pc(0x1022);
+    CHECK(m.core->run() == cpu::StopReason::HostOp);
+    CHECK(m.reg(D2) == 0x55555555);                          /* cached, as in the 68040's ATC */
+    CHECK(m.reg(D3) == 0x66666666);                          /* and flushed */
+    CHECK(!(m.mem.read32(pte(5)) & 0x10));
+
+    m.core->set_pc(0x102A);
+    CHECK(m.core->run() == cpu::StopReason::HostOp);
+    CHECK(m.core->pc() == 0x102C);
+    CHECK(m.mem.read32(pte(5)) & 0x10);                      /* a read entry does not hide the first write */
+
+    m.mem.write32(pte(5), 0x6000 | 4 | 1);                   /* write protected */
+    m.core->set_reg(D0, 0x9000);
+    m.core->set_pc(0x102E);
+    CHECK(m.core->run() == cpu::StopReason::HostOp);
+    CHECK(m.core->pc() == 0x3000);
+    uint32_t sp = m.reg(A7);
+    CHECK(m.mem.read32(sp + 2) == 0x1032);
+    CHECK(m.mem.read16(sp + 12) == 0x0405);                  /* SSW: the MMU, write, long, supervisor data */
+    CHECK(m.mem.read32(0x6000) == 0x66666666);
+
+    m.core->set_pc(0x1036);
+    CHECK(m.core->run() == cpu::StopReason::HostOp);
+    CHECK(m.core->pc() == 0x103C);
+    CHECK(m.mem.read32(0xA000) == 0x77777777);
+}
 
 }  // namespace
 
@@ -377,6 +515,21 @@ int main(int argc, char **argv)
     CHECK(strstr(buf, "moveq") != nullptr);
 
     CHECK(a.host.other_ops == 0 && b.host.other_ops == 0);
+
+    /* Unnormalized operands (exponent of 2^63, integer as the mantissa): 66 + 129, as A/UX's SANE does it.
+     * movea.w #$2000,a0 ; fmove.x (a0)+,fp0 ; fadd.x (a0),fp0 ; fmove.l fp0,d0 */
+    static const uint16_t prog_fp[] = { 0x307C, 0x2000, 0xF218, 0x4800, 0xF210, 0x4822, 0xF200, 0x6000, 0x7100 };
+    Machine fp(prog_fp, 9, true);
+    fp.mem.write32(0x2000, 0x403E0000);
+    fp.mem.write32(0x2008, 66);
+    fp.mem.write32(0x200C, 0x403E0000);
+    fp.mem.write32(0x2014, 129);
+    fp.core->reset();
+    CHECK(fp.core->run() == cpu::StopReason::HostOp);
+    CHECK(fp.core->reg(cpu::m68k::D0) == 195);
+
+    test_bus_errors();
+    test_tlb();
 
     test_ppc(false);
     test_ppc(true);

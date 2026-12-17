@@ -542,6 +542,8 @@ understood.
   without ATC); a faulted instruction restarts with its condition codes and
   FPU registers restored; the format-7 frame carries the access size and
   address. Opcode fetches skip the prefetch and the modelled cache then.
+* `m68000/m68kfpu.cpp`, also only for `Config::bus_errors`: arithmetic
+  normalizes unnormalized operands first, as the 68040's support code does.
 * `powerpc/ppc.h`: virtual `ppc_host_op()` and `ppc_exception_hook()` with
   their `ppc_cfunc_*` CALLC targets; `ppc_set_translation_off()`.
 * `powerpc/ppcfe.cpp`: primary opcode 6 described as a sequence-ending

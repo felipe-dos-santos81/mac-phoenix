@@ -121,7 +121,7 @@ public:
 
     /* The Core reaches Musashi's state through these. */
     void run_slice() { execute_run(); }
-    void flush_tlb() { tlb_flush(); }
+    void flush_tlb() { if(m_tlb_mem) tlb_flush(); }
     u32 get_pc() const { return m_pc; }
     void jump(u32 pc) { m68ki_jump(pc); }
     u32 get_ppc() const { return m_ppc; }

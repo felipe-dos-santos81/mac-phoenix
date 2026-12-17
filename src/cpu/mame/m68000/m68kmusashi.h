@@ -241,6 +241,19 @@ protected:
 	u32 m_tlb_logical = 0;                        // logical address of the device access under way
 	bool m_tlb_bus_fault = false;                 // last fault was a bus error, not a translation fault
 	void tlb_flush();
+	// MOVEC's TC, ITT0-DTT1, URP and SRP: what a translation came from
+	static bool tlb_depends_on(u32 reg) { return (reg >= 3 && reg <= 7) || reg == 0x806 || reg == 0x807; }
+	// Host memory for an access that stays in a cached page, or null
+	static u8 *tlb_hit(const tlb_entry *set, u32 address, u32 size)
+	{
+		const tlb_entry &e = set[(address >> 12) & (TLB_SIZE - 1)];
+		const u32 off = address & 0xfff;
+		return e.tag == address - off + 1 && off <= 0x1000 - size ? e.host + off : nullptr;
+	}
+	static u32 tlb_ld16(const u8 *p) { u16 v; memcpy(&v, p, 2); return u16(__builtin_bswap16(v)); }
+	static u32 tlb_ld32(const u8 *p) { u32 v; memcpy(&v, p, 4); return __builtin_bswap32(v); }
+	static void tlb_st16(u8 *p, u32 value) { u16 v = __builtin_bswap16(u16(value)); memcpy(p, &v, 2); }
+	static void tlb_st32(u8 *p, u32 value) { u32 v = __builtin_bswap32(value); memcpy(p, &v, 4); }
 	u32 tlb_read_slow(u32 address, u32 fc, int size);
 	void tlb_write_slow(u32 address, u32 fc, u32 value, int size);
 
