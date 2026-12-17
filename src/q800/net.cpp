@@ -12,7 +12,7 @@
 
 #ifndef Q800_SLIRP
 namespace q800 {
-std::unique_ptr<Net> Net::create(std::function<void(const uint8_t *, size_t)>, const std::vector<std::pair<int, int>> &) { return nullptr; }
+std::unique_ptr<Net> Net::create(std::function<void(const uint8_t *, size_t)>, const std::vector<PortForward> &) { return nullptr; }
 }
 #else
 #include <arpa/inet.h>
@@ -33,7 +33,7 @@ namespace {
 class SlirpNet final : public Net
 {
 public:
-    SlirpNet(std::function<void(const uint8_t *, size_t)> receive, const std::vector<std::pair<int, int>> &forwards)
+    SlirpNet(std::function<void(const uint8_t *, size_t)> receive, const std::vector<PortForward> &forwards)
         : receive_(std::move(receive))
     {
         if(pipe(wake_)) wake_[0] = wake_[1] = -1;
@@ -65,9 +65,9 @@ public:
         in_addr host, guest;
         inet_aton("127.0.0.1", &host);                       /* never the host's other interfaces */
         inet_aton("10.0.2.15", &guest);
-        for(auto &f : forwards)
-            if(slirp_add_hostfwd(slirp_, 0, host, f.first, guest, f.second))
-                fprintf(stderr, "net: port %d is in use: not forwarded\n", f.first);
+        for(const PortForward &f : forwards)
+            if(slirp_add_hostfwd(slirp_, 0, host, f.host, guest, f.guest))
+                fprintf(stderr, "net: port %d is in use: not forwarded\n", f.host);
         /* libslirp listens with a backlog of 1: macOS resets the second of two connections that arrive together */
         uint32_t t = 0;
         slirp_pollfds_fill_socket(slirp_, &t, [](slirp_os_socket fd, int, void *) { listen(fd, 128); return -1; }, nullptr);
@@ -148,7 +148,7 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Net> Net::create(std::function<void(const uint8_t *, size_t)> receive, const std::vector<std::pair<int, int>> &forwards)
+std::unique_ptr<Net> Net::create(std::function<void(const uint8_t *, size_t)> receive, const std::vector<PortForward> &forwards)
 {
     return std::make_unique<SlirpNet>(std::move(receive), forwards);
 }

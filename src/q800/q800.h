@@ -5,16 +5,18 @@
  * the ROM and has no devices; this one shares only cpu::Core with it.
  *
  * Copyright (C) 2026 MacPhoenix contributors. GPL-2.0-or-later. The device
- * behaviour follows QEMU's q800 machine (see q800.cpp).
+ * behaviour follows QEMU's q800 machine (each file names its origin).
  */
 #pragma once
 #include <cstdint>
 #include <memory>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace q800 {
+
+/* A TCP port of the host's 127.0.0.1 that leads to one of the guest's. */
+struct PortForward { int host, guest; };
 
 struct Options
 {
@@ -22,7 +24,7 @@ struct Options
     std::vector<std::string> disks; /* raw images, SCSI IDs from 1 */
     int ram_mb = 128;
     bool network = false;          /* user mode; see net.h */
-    std::vector<std::pair<int, int>> forwards; /* ports of the host's 127.0.0.1 -> the guest's */
+    std::vector<PortForward> forwards;
     bool verbose = false;
 };
 

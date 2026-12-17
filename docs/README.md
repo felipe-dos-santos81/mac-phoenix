@@ -17,6 +17,7 @@ page, kept current with the code.
 | [Provisioning.md](Provisioning.md) | disk images built from pinned installers: media, bakes, snapshots, images |
 | [MPW.md](MPW.md) | MPW and CodeWarrior's tools, headless on Executor |
 | [MacBrowser.md](MacBrowser.md) | the modern web inside System 7 (experimental) |
+| [Q800.md](Q800.md) | `mac-phoenix-q800`: a Quadra 800 with real hardware, for A/UX (macOS) |
 | [TroubleshootingGuide.md](TroubleshootingGuide.md) | when it doesn't boot, stream or connect |
 
 ## How MacPhoenix works

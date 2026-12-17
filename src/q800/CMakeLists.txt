@@ -14,7 +14,8 @@ set(PROJECT_SOURCE_DIR ${ROOT})          # what src/cpu/mame's lists expect
 add_subdirectory(${ROOT}/src/cpu/mame mame EXCLUDE_FROM_ALL)
 set(PROJECT_SOURCE_DIR ${ROOT})
 
-add_library(q800 STATIC q800.cpp net.cpp platform_stub.cpp ${ROOT}/src/cpu/core/guest_memory.cpp)
+add_library(q800 STATIC q800.cpp adb.cpp asc.cpp dafb.cpp esp.cpp net.cpp platform_stub.cpp
+    pointer.cpp rtc.cpp scc.cpp scsi_disk.cpp sonic.cpp ${ROOT}/src/cpu/core/guest_memory.cpp)
 target_include_directories(q800 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${ROOT}/src/cpu/core ${ROOT}/src/common/include)
 target_link_libraries(q800 PUBLIC mame_m68k)
 # Networking: libslirp and what it needs, linked statically (brew install libslirp).

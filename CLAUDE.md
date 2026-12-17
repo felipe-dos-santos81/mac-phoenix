@@ -1,6 +1,6 @@
 # MacPhoenix
 
-Classic Mac emulator with a web UI. Two kinds of machine:
+Classic Mac emulator with a web UI. Three kinds of machine:
 
 - The ROM machines (`src/`): a 68k Mac (Quadra 650 ROM; also SE, IIci) and a
   Power Mac G3, booting Apple's Systems 6.0.8 to 9.0.4.
@@ -8,6 +8,9 @@ Classic Mac emulator with a web UI. Two kinds of machine:
   in C++, no ROM. It runs in mac-phoenix (`--backend executor`), as a desktop
   application (`executor-desktop`), and as WebAssembly in a browser tab served
   by a Go server (`executor-standalone`).
+- The Quadra 800 (`src/q800/`, docs/Q800.md): real hardware and an unpatched
+  ROM, for A/UX. A macOS program and CMake project of its own
+  (`mac-phoenix-q800`), not a `--backend`.
 
 ## Quick Reference
 
@@ -144,6 +147,8 @@ src/                                 — the ROM machines and mac-phoenix's serv
   webserver/                         — http_server, websocket, api_handlers (/api/*), file_scanner (storage)
   webrtc/webrtc_server.cpp           — /ws signaling, H.264/VP9 + Opus RTP
   common/include/platform.h          — g_platform; guest_bridge.h (trap $ABE5)
+  q800/                              — mac-phoenix-q800: the board (q800.cpp), a file per device, net.cpp
+                                       (libslirp), main.mm (window, --headless), make_app.sh (AUX-311.app)
 executor/                            — Executor (MIT); its directory table: executor/README.md
   core/                              — cpu/ (syn68k API on cpu::Core, PowerCore on mame-ppc), romlib/ (the
                                        Toolbox), multiversal/ (API definitions -> generated headers), res/, third_party/
@@ -347,6 +352,7 @@ Executor's origin and what we changed: `docs/executor/README.md`
 ## Key Architectural Decisions
 
 - **Platform API**: every machine implements the `g_platform` function table; shared code reaches CPU and memory only through it.
+- **Quadra 800, the exception**: it shares only `cpu::Core` and `GuestMemory`. Its `g_platform` is an empty table (`platform_stub.cpp`, for the MAME library's sake), it has its own options instead of `EmulatorConfig` (no server, no child process, no config file), and it calls `create_mame_68k()` instead of `cpu::create()`, whose registry links UAE and through it the whole Platform.
 - **Child process**: the emulator runs in a child (`--ipc`); the server talks to it over shared memory and a socket (`emulator_subprocess.h`). Stopping kills the child.
 - **68k memory**: one block, `[RAM][ROM 1 MB][ScratchMem 64 KB][frame buffer 8 MB]` (`cpu_context.cpp`): the frame buffer is outside RAM.
 - **PPC memory**: Kheperix uses identity addressing (Mac address = host address; needs `vm.mmap_min_addr=0`). mame-ppc puts guest memory in a 4 GB-aligned 4 GB reservation at `VMBaseDiff`, no sysctl.
@@ -371,6 +377,9 @@ multiversal YAML, `.map` files, `prefs/parse.ypp` or blitter templates;
 the output is committed), Retro68 (rebuilds BridgeAgent and MacBrowser;
 the committed `.bin`s work without), Qt 6 WebEngine (only `-DBUILD_BROWSER=ON`).
 `-DBUILD_EXECUTOR=OFF` leaves Executor out.
+`src/q800` (macOS, its own project) needs none of these; optional: libslirp
+4.9+ (`brew install libslirp`, linked statically with GLib, libintl and
+PCRE2), without which it has no network.
 
 Codecs, detected at configure time (missing: not offered in the UI):
 OpenH264 (`libopenh264-dev`, H.264), libvpx (`libvpx-dev`, VP9), libwebp

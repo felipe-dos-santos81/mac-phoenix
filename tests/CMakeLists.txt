@@ -42,6 +42,16 @@ target_compile_features(test_cpu_cores PRIVATE cxx_std_17)
 add_test(NAME cpu_cores COMMAND test_cpu_cores)
 set_tests_properties(cpu_cores PROPERTIES TIMEOUT 10 LABELS "unit;mame")
 
+# The Quadra 800's devices (docs/Q800.md), through their registers. Host-only.
+set(Q800_DIR ${CMAKE_SOURCE_DIR}/src/q800)
+add_executable(test_q800 ${TEST_DIR}/test_q800.cpp
+  ${Q800_DIR}/adb.cpp ${Q800_DIR}/asc.cpp ${Q800_DIR}/dafb.cpp ${Q800_DIR}/esp.cpp ${Q800_DIR}/pointer.cpp
+  ${Q800_DIR}/rtc.cpp ${Q800_DIR}/scc.cpp ${Q800_DIR}/scsi_disk.cpp ${Q800_DIR}/sonic.cpp)
+target_include_directories(test_q800 PRIVATE ${Q800_DIR})
+target_compile_features(test_q800 PRIVATE cxx_std_20)
+add_test(NAME q800 COMMAND test_q800)
+set_tests_properties(q800 PROPERTIES TIMEOUT 10 LABELS "unit")
+
 # Executor's API definitions as the Multiversal Interfaces for Retro68:
 # generate the C headers and glue library, build a program against them.
 # Skips (77) without Retro68's m68k compiler.

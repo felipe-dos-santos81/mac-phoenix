@@ -68,10 +68,19 @@ the server in `server/`; [executor/README.md](executor/README.md)).
 | `src/common/sigsegv.cpp`, the rest of `src/common/include/` (the files with Christian Bauer's header, `crash_handler.h` among them) | Basilisk II |
 | `src/drivers/platform/platform_unix.cpp`, `disk_unix.h`, `src/drivers/null_drivers.cpp`, `serial/serial_unix.cpp`, `video/video_null.cpp` | Basilisk II's Unix drivers, adapted |
 | `ldscripts/` | Basilisk II / SheepShaver |
+| `src/q800/`: `q800.cpp`, `adb`, `asc`, `dafb`, `esp`, `rtc`, `scc`, `sonic`, `via.h` | the Quadra 800's devices, ported from QEMU 11.1 (Laurent Vivier, Mark Cave-Ayland, Fabrice Bellard, Herve Poussineau and others); QEMU's own notice (GPL-2.0-or-later or MIT) heads each file |
+| `src/q800/scsi_disk` | the same, from QEMU's `scsi-disk.c` (LGPL; Paul Brook, Artyom Tarasenko and others) |
+| `src/q800/swim.h` | the same, from QEMU's `swim.c` (Laurent Vivier): **GPL version 2 only** |
+| the rest of `src/q800/` | written for MacPhoenix |
 
 The ROM machines (`--backend uae`, `--backend kpx`) depend on this code; the
 Executor backend on the MAME cores doesn't, apart from shared type headers
 (`sysdeps.h`) and the binary they are linked into.
+
+`mac-phoenix-q800` is a program of its own: nothing in `src/q800/` is part of
+the `mac-phoenix` binary. `swim.h` makes it GPL version 2 only as a whole. It
+links libslirp (BSD-3-Clause), GLib and libintl (LGPL-2.1-or-later) and PCRE2
+(BSD-3-Clause).
 
 ## Assets and built files
 
