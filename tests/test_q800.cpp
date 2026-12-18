@@ -307,6 +307,22 @@ static void test_asc()
     a.run(now);
     CHECK(irq && (a.read(0x804) & 0x0a) == 0x0a);            /* both empty */
     CHECK(!irq);
+    /* Half empty interrupts while extended register 9 is 0, as A/UX and the ROM leave it to play; 1 masks it. */
+    for(int masked = 0; masked < 2; masked++)
+    {
+        a.write(0xf29, masked);
+        for(int k = 0; k < 0x400; k++) a.write(0x400, 1);
+        a.read(0x804);                                       /* full: seen */
+        now += SECOND / 40;                                  /* 556 samples: past half, not empty */
+        a.run(now);
+        CHECK(irq == !masked);
+        CHECK((a.read(0x804) & 0x0c) == 0x04);               /* B half empty, not empty */
+        a.write(0x803, 0x80);
+        a.write(0x803, 0);
+    }
+    a.write(0xf29, 1);
+    a.audio(out, 1024);
+    CHECK(!irq);
     for(int i = 0; i < 50; i++) { for(int k = 0; k < 0x400; k++) a.write(0x400, 1); now += SECOND / 22; a.run(now); }
     std::vector<u8> all(1 << 18);
     n = a.audio(all.data(), 1 << 17);

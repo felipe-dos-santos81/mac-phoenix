@@ -21,7 +21,10 @@ u8 Asc::get(Channel &f)
     f.r = (f.r + 1) & 0x3ff;
     f.cnt--;
     f.status = f.cnt <= 0x1ff ? f.status | 1 : f.status & ~1;
-    if(f.cnt == 0x1ff && (f.ext[9] & 1)) irq_(true);
+    /* Half empty: time for more. Extended register 9 masks it with 1 (QEMU has it the other way round): the ROM
+       sets 1 to keep the chip quiet and 0 to play, and so does A/UX, which got only the empty interrupt and
+       left a gap at every refill. */
+    if(f.cnt == 0x1ff && !(f.ext[9] & 1)) irq_(true);
     if(f.cnt == 0) { f.status |= 2; irq_(true); }
     return v;
 }
@@ -149,7 +152,6 @@ void Asc::write(u32 a, u8 v)
         f.w = (f.w + 1) & 0x3ff;
         f.cnt = std::min(f.cnt + 1, 0x400);
         f.status = f.cnt <= 0x1ff ? f.status | 1 : f.status & ~1;
-        if(f.cnt == 0x200 && (f.ext[9] & 1)) irq_(true);
         if(f.cnt == 0x3ff) { f.status |= 2; irq_(true); }
         return;
     }
